@@ -28,6 +28,9 @@ namespace MAX.Messenger.API.Client
         // Отдельный клиент для загрузки на CDN: не должен отправлять Authorization на чужие домены
         private static readonly HttpClient UploadHttp = new HttpClient();
 
+        // Клиент для скачивания медиа с чужих хостов (CDN) — без Authorization
+        private static readonly HttpClient MediaHttp = new HttpClient();
+
         public MaxApiClient(string token, MaxApiOptions? options = null)
         {
             this.token = token ?? throw new ArgumentNullException(nameof(token));
@@ -515,6 +518,34 @@ namespace MAX.Messenger.API.Client
                 throw new MaxApiException($"MAX upload error {(int)resp.StatusCode}: {respBody}", (int)resp.StatusCode);
 
             return Deserialize<MaxUploadResult>(respBody);
+        }
+
+        /// <summary>
+        /// Скачать медиафайл по ссылке из payload входящего вложения (image/video/file).
+        /// Ссылки на домене API отдаются с Authorization-токеном; на чужие домены
+        /// (CDN) токен не уходит — он там не нужен и светить его нельзя.
+        /// </summary>
+        public async Task<byte[]> DownloadAsync(string url, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return null;
+
+            var target = Uri.TryCreate(url, UriKind.Absolute, out var abs)
+                ? abs
+                : new Uri(_http.BaseAddress!, url.TrimStart('/'));
+
+            bool sameHost = _http.BaseAddress != null
+                && string.Equals(target.Host, _http.BaseAddress.Host, StringComparison.OrdinalIgnoreCase);
+
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            linked.CancelAfter(_options.Timeout);
+
+            var client = sameHost ? _http : MediaHttp;
+            using var resp = await client.GetAsync(target, linked.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                throw new MaxApiException($"MAX download error {(int)resp.StatusCode}: {target}", (int)resp.StatusCode);
+
+            return await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
         }
 
         #endregion
